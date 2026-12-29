@@ -45,6 +45,7 @@
 const crypto = require("crypto");
 const { getAlertStore } = require("./_blobs.js");
 const { sendEmail } = require("./_resend.js");
+const { cleanSymbols } = require("./_ema.js");
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const CONFIRM_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -126,9 +127,14 @@ exports.handler = async (event) => {
   const existing = await store.get(key, { type: "json" }).catch(() => null);
   const alreadyConfirmed = Boolean(existing && existing.confirmed);
 
+  // Start from the saved record so settings this endpoint doesn't manage
+  // (like the Daily Hot List opt-in) survive an alert-list update.
   const record = {
+    ...(existing || {}),
     email,
     alerts,
+    // Stocks to send 4h EMA alerts for (see check-ema-cron.js).
+    emaSymbols: cleanSymbols(payload.emaSymbols || (existing && existing.emaSymbols)),
     confirmed: alreadyConfirmed,
     updatedAt: new Date().toISOString(),
   };

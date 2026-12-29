@@ -300,6 +300,18 @@ footer{text-align:center;padding:20px;color:var(--muted);font-size:11px;line-hei
 .alert-row .lvl{color:var(--muted);flex:1}
 .alert-row button{background:none;border:1px solid var(--border);color:var(--muted);border-radius:6px;
   padding:3px 8px;cursor:pointer;font-size:11px}
+.ema-head{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:12px}
+.ema-toggle{background:linear-gradient(135deg,var(--accent),var(--purple));color:#fff;border:none;border-radius:10px;padding:9px 14px;font-weight:800;cursor:pointer;font-size:12px;font-family:inherit}
+.ema-toggle.on{background:linear-gradient(135deg,var(--green),#15803d)}
+.ema-head-status{font-size:12px;color:var(--muted);flex:1;min-width:180px}
+.ema-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;background:#0d1220;border:1px solid var(--border);border-radius:10px;padding:9px 12px;margin-bottom:6px;font-size:12px;cursor:pointer}
+.ema-row .sym{font-weight:800;color:#f1f5f9;min-width:52px;font-size:13px}
+.ema-row .detail{color:var(--muted);flex:1;min-width:170px}
+.ema-trend{font-weight:800}
+.ema-trend.bullish{color:var(--green)}
+.ema-trend.bearish{color:var(--red)}
+.ema-row.signal-bullish{border-color:var(--green)}
+.ema-row.signal-bearish{border-color:var(--red)}
 .alerts-empty{color:var(--muted);font-size:12.5px;padding:6px 0}
 .email-alerts-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid var(--border)}
 .email-alerts-row input[type=email]{flex:1;min-width:180px;background:#0d1220;border:1.5px solid var(--border);
@@ -389,6 +401,16 @@ footer{text-align:center;padding:20px;color:var(--muted);font-size:11px;line-hei
     </div>
   </div>
   <div class="section-note">Click "Start Price Alerts" in the header once (it needs a click to unlock sound and ask permission for notifications). Hot List cards below get an alert automatically, using the level researched for that pick. Add your own manual alert above for anything in your watchlist. When a trigger is hit, that card/row flashes, a tone plays, and — if you allowed it — a browser notification pops, even if this tab is in the background. Each alert only fires once until you click "Start Price Alerts" again (e.g. at the start of a new session) or edit the level. This checks real prices from a live quote feed roughly every 30 seconds while monitoring is on — not simulated.</div>
+
+  <div class="section-label">EMA Crossover Watch — 4-Hour Chart</div>
+  <div class="alerts-card">
+    <div class="ema-head">
+      <button type="button" id="emaAlertsBtn" class="ema-toggle" onclick="toggleEmaAlerts()">Turn On EMA Alerts</button>
+      <span class="ema-head-status" id="emaAlertsStatus"></span>
+    </div>
+    <div id="emaWatchList"></div>
+  </div>
+  <div class="section-note">Watches every stock you've starred ⭐ in Manage Watchlist below. You get an alert when the fast EMA (8) crosses the slow EMA (21) on a <b>completed</b> 4-hour bar <b>and</b> that bar's volume is above its recent average. Bars complete at 1:30pm and 4:00pm ET; alerts go out roughly 15–30 minutes later because the free data feed is delayed. Alerts arrive by phone push and/or email, whichever you've turned on. A crossover is a reason to look at the chart, not a buy or sell recommendation.</div>
 
   <div class="section-label">Dividend Corner — Monthly Payers</div>
   <div class="hotlist-meta">
@@ -823,6 +845,8 @@ function togglePin(sym,ev){
   savePins(p);
   renderPinList();
   if(curFilter==='watch') mountMarketOverview();
+  renderEmaWatch();
+  if(emaAlertsOn()){ syncPushSubscription(); syncEmailAlerts(); }
 }
 
 // ── TradingView widget mounting helper ──
@@ -2009,6 +2033,77 @@ function buildAlertListForServer(){
   return out;
 }
 
+// ── 4h EMA crossover watch ──
+// Shows the current 4-hour EMA reading for every starred stock, and, when
+// turned on, tells the server which stocks to send crossover alerts for.
+// The rules live in netlify/functions/_ema.js; check-ema-cron.js sends.
+const EMA_ALERTS_KEY = 'tb_ema_alerts_v1';
+let emaRequestId = 0;
+function emaAlertsOn(){ try{ return localStorage.getItem(EMA_ALERTS_KEY) === '1'; }catch{ return false; } }
+function emaSymbolsForServer(){ return emaAlertsOn() ? loadPins() : []; }
+
+async function toggleEmaAlerts(){
+  try{ localStorage.setItem(EMA_ALERTS_KEY, emaAlertsOn() ? '0' : '1'); }catch{}
+  updateEmaAlertsStatus();
+  await Promise.all([syncPushSubscription(), syncEmailAlerts()]);
+  updateEmaAlertsStatus();
+}
+
+// Being "on" is only useful if there's somewhere to deliver the alert, so
+// this says exactly what is still missing.
+async function updateEmaAlertsStatus(){
+  const btn = document.getElementById('emaAlertsBtn');
+  const el = document.getElementById('emaAlertsStatus');
+  const on = emaAlertsOn();
+  btn.classList.toggle('on', on);
+  btn.textContent = on ? 'EMA Alerts On' : 'Turn On EMA Alerts';
+  if(!on){ el.textContent = 'Alerts are off. Readings below still update.'; return; }
+  if(!loadPins().length){ el.textContent = 'Star at least one stock to start watching.'; return; }
+  const ways = [];
+  try{
+    const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+    if(reg && reg.pushManager && await reg.pushManager.getSubscription()) ways.push('phone push');
+  }catch{}
+  const saved = loadSavedEmailAlert();
+  if(saved && saved.email && saved.confirmed) ways.push('email');
+  el.textContent = ways.length
+    ? `Sending by ${ways.join(' and ')}.`
+    : 'Almost there: tap Enable Phone Alerts at the top, or confirm your email in Price Alerts above.';
+}
+
+function emaRowHtml(sym, r){
+  if(!r) return `<div class="ema-row" onclick="openModal('${sym}')"><span class="sym">${sym}</span><span class="detail">No 4-hour data available for this stock.</span></div>`;
+  const c = r.lastCross;
+  const vol = v => v == null ? '' : `, volume ${v.toFixed(1)}x average`;
+  const when = !c ? 'No recent crossover'
+    : `Crossed ${c.direction==='bullish'?'up':'down'} ${c.barsAgo===0 ? 'on the latest bar' : c.barsAgo===1 ? '1 bar ago' : c.barsAgo+' bars ago'}${vol(c.volumeRatio)}`;
+  return `<div class="ema-row${r.signal?' signal-'+r.signal:''}" onclick="openModal('${sym}')">
+    <span class="sym">${sym}</span>
+    <span class="ema-trend ${r.trend}">${r.trend==='bullish'?'▲ Bullish':'▼ Bearish'}</span>
+    <span class="detail">${when}</span>
+    ${r.signal ? `<span class="alert-status triggered">SIGNAL</span>` : ''}
+  </div>`;
+}
+
+async function renderEmaWatch(){
+  const el = document.getElementById('emaWatchList');
+  const pins = loadPins();
+  const requestId = ++emaRequestId; // ignore a slow reply once stars have changed
+  updateEmaAlertsStatus();
+  if(!pins.length){ el.innerHTML = '<div class="alerts-empty">No starred stocks yet. Tap ☆ next to a stock in Manage Watchlist below.</div>'; return; }
+  if(!el.children.length || el.querySelector('.alerts-empty')) el.innerHTML = '<div class="alerts-empty">Loading 4-hour readings…</div>';
+  let html;
+  try{
+    const res = await fetch('/api/ema-status?symbols=' + encodeURIComponent(pins.join(',')));
+    const data = await res.json();
+    html = res.ok ? pins.map(s => emaRowHtml(s, data.results[s])).join('')
+                  : `<div class="alerts-empty">${data.message || 'Could not load 4-hour readings right now.'}</div>`;
+  }catch(e){
+    html = '<div class="alerts-empty">Could not load 4-hour readings right now.</div>';
+  }
+  if(requestId === emaRequestId) el.innerHTML = html;
+}
+
 // Pushes the current subscription + alert list to the server. Called on
 // subscribe, and again whenever alerts change, so the server always
 // checks the levels you're actually watching right now.
@@ -2022,7 +2117,7 @@ async function syncPushSubscription(){
     await fetch('/api/save-subscription', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ subscription: sub, alerts: buildAlertListForServer() }),
+      body: JSON.stringify({ subscription: sub, alerts: buildAlertListForServer(), emaSymbols: emaSymbolsForServer() }),
     });
   }catch(e){ console.warn('[push] sync failed', e); }
 }
@@ -2065,7 +2160,7 @@ async function saveEmailAlerts(){
     const res = await fetch('/api/save-email-alert', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, alerts: buildAlertListForServer() }),
+      body: JSON.stringify({ email, alerts: buildAlertListForServer(), emaSymbols: emaSymbolsForServer() }),
     });
     const data = await res.json().catch(()=>({}));
     if(!res.ok){
@@ -2098,7 +2193,7 @@ async function syncEmailAlerts(){
     const res = await fetch('/api/save-email-alert', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: saved.email, alerts: buildAlertListForServer() }),
+      body: JSON.stringify({ email: saved.email, alerts: buildAlertListForServer(), emaSymbols: emaSymbolsForServer() }),
     });
     const data = await res.json().catch(()=>({}));
     if(res.ok) rememberEmailAlert(saved.email, !!data.confirmed);
@@ -2236,6 +2331,7 @@ async function togglePhoneAlerts(){
       await existing.unsubscribe();
       btn.classList.remove('on');
       label.textContent = 'Enable Phone Alerts';
+      updateEmaAlertsStatus();
       return;
     }
 
@@ -2251,10 +2347,11 @@ async function togglePhoneAlerts(){
     await fetch('/api/save-subscription', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ subscription: sub, alerts: buildAlertListForServer() }),
+      body: JSON.stringify({ subscription: sub, alerts: buildAlertListForServer(), emaSymbols: emaSymbolsForServer() }),
     });
     btn.classList.add('on');
     label.textContent = 'Phone Alerts On';
+    updateEmaAlertsStatus();
   }catch(e){
     console.error('[push] subscribe failed', e);
     alert('Could not turn on phone alerts — see the browser console for details.');
@@ -2343,6 +2440,8 @@ function init(){
   renderPinList();
   recalcPosition();
   renderManualAlerts();
+  renderEmaWatch();
+  setInterval(renderEmaWatch, 10*60*1000);
   document.getElementById('taxRateInput').value = loadTaxRate();
   migrateOldJournalOnce();
   renderPositions();

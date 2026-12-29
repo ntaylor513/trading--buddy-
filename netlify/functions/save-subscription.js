@@ -20,6 +20,7 @@
 
 const crypto = require("crypto");
 const { getAlertStore } = require("./_blobs.js");
+const { cleanSymbols } = require("./_ema.js");
 
 function keyFor(endpoint) {
   return crypto.createHash("sha256").update(endpoint).digest("hex");
@@ -57,8 +58,14 @@ exports.handler = async (event) => {
   }
 
   const alerts = Array.isArray(payload.alerts) ? payload.alerts : [];
+  // Stocks this device wants 4h EMA alerts for (see check-ema-cron.js). A
+  // page loaded before this feature existed doesn't send it, so keep what's saved.
+  const existing = Array.isArray(payload.emaSymbols) ? null : await store.get(key, { type: "json" }).catch(() => null);
+  const emaSymbols = cleanSymbols(payload.emaSymbols || (existing && existing.emaSymbols));
+
   const record = {
     subscription,
+    emaSymbols,
     alerts: alerts
       .filter((a) => a && a.ticker && a.direction && typeof a.price === "number")
       .map((a) => ({
